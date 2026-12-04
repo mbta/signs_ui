@@ -5,7 +5,7 @@
     "@testing-library/dom": "^10.4.2",
     "@testing-library/jest-dom": "^7.0.1",
     "@testing-library/react": "^16.3.3",
-    "@testing-library/user-event": "^14.6.12",
+    "@testing-library/user-event": "^14.6.13",
     "@types/node": "^22.20.5",
     "esbuild": "^0.28.2",
     "eslint": "^9.39.2",
@@ -19,7 +19,7 @@
     "rc-tabs": "^15.7.0",
     "regenerator-runtime": "^0.14.1",
     "resize-observer-polyfill": "^1.5.1",
-    "typescript-eslint": "^8.72.2"
+    "typescript-eslint": "^8.73.0"
   },
   "scripts": {
     "deploy": "node build.mjs deploy",
@@ -47,7 +47,7 @@
     "classnames": "^2.5.1",
     "dateformat": "^5.0.5",
     "lodash": "^4.18.1",
-    "phoenix": "^1.8.16",
+    "phoenix": "^1.8.17",
     "phoenix_html": "^4.4.0",
     "rc-collapse": "^4.0.0",
     "react": "^19.3.1",
