@@ -57,7 +57,7 @@ defmodule SignsUi.Alerts.State do
               {parsed_alert.id, parsed_alert}
             end
 
-          expire_signs_on_alert_changes(new_value, state)
+          expire_sign_modes_on_alert_changes(new_value, state)
 
           SignsUiWeb.Endpoint.broadcast!(
             "alerts:all",
@@ -87,7 +87,11 @@ defmodule SignsUi.Alerts.State do
     |> Enum.uniq()
   end
 
-  defp expire_signs_on_alert_changes(new_alerts, state) do
+  @spec expire_sign_modes_on_alert_changes(t(), %{
+          config_state_server: GenStage.stage(),
+          table: :ets.tab()
+        }) :: :ok
+  defp(expire_sign_modes_on_alert_changes(new_alerts, state)) do
     old_alerts = get_alerts(state.table)
     config_state = SignsUi.Config.State.get_all(state.config_state_server)
 
@@ -122,8 +126,10 @@ defmodule SignsUi.Alerts.State do
       |> Map.new(fn {id, sign} -> {id, %{sign | config: %{mode: :auto}}} end)
 
     if sign_changes != %{} do
-      SignsUi.Config.State.update_sign_configs(state.config_state_server, sign_changes)
+      {:ok, _} = SignsUi.Config.State.update_sign_configs(state.config_state_server, sign_changes)
     end
+
+    :ok
   end
 
   @spec route_type_or_service_effect_same?(Alert.multi_route(), Alert.multi_route()) :: boolean()
