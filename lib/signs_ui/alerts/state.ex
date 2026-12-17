@@ -33,13 +33,11 @@ defmodule SignsUi.Alerts.State do
   def init(_) do
     :ets.new(:alerts, [:named_table, read_concurrency: true])
     send(self(), :update)
-    {:ok, %{table: :alerts, last_modified: nil}}
+    {:ok, %{table: :alerts, last_modified: nil, config_state_server: SignsUi.Config.State}}
   end
 
   @impl GenServer
   def handle_info(:update, state) do
-    existing_alerts = get_alerts(state.table)
-
     v3_api = Application.get_env(:signs_ui, :v3_api)
 
     {result, last_modified, logs} =
@@ -55,10 +53,11 @@ defmodule SignsUi.Alerts.State do
             for alert <- alerts,
                 valid_route_type?(alert),
                 parsed_alert = parse_alert(alert),
-                alert_unchanged?(existing_alerts, parsed_alert),
                 into: %{} do
               {parsed_alert.id, parsed_alert}
             end
+
+          expire_sign_modes_on_alert_changes(new_value, state)
 
           SignsUiWeb.Endpoint.broadcast!(
             "alerts:all",
@@ -88,23 +87,49 @@ defmodule SignsUi.Alerts.State do
     |> Enum.uniq()
   end
 
-  @spec alert_unchanged?(t(), Alert.multi_route()) :: boolean()
-  defp alert_unchanged?(existing_alerts, alert) do
-    case Map.get(existing_alerts, alert.id) do
-      nil ->
-        true
+  @spec expire_sign_modes_on_alert_changes(t(), %{
+          config_state_server: GenStage.stage(),
+          table: :ets.tab()
+        }) :: :ok
+  defp(expire_sign_modes_on_alert_changes(new_alerts, state)) do
+    old_alerts = get_alerts(state.table)
+    config_state = SignsUi.Config.State.get_all(state.config_state_server)
 
-      existing ->
-        same? = route_type_or_service_effect_same?(existing, alert)
+    changed_alert_ids =
+      Enum.filter(new_alerts, fn {id, new} ->
+        case old_alerts[id] do
+          nil -> false
+          old -> !route_type_or_service_effect_same?(old, new)
+        end
+      end)
+      |> MapSet.new(fn {id, _alert} -> id end)
 
-        if not same?,
-          do:
-            Logger.info(
-              "sign_set_to_auto: Sign set to auto after changes to alert_id=#{alert.id}"
-            )
+    Enum.each(changed_alert_ids, fn id ->
+      Logger.info("sign_set_to_auto: Sign set to auto after changes to alert_id=#{id}")
+    end)
 
-        same?
+    group_changes =
+      Enum.filter(config_state.sign_groups, fn {_created_at, %{alert_id: alert_id}} ->
+        alert_id in changed_alert_ids
+      end)
+      |> Map.new(fn {created_at, _group} -> {created_at, %{}} end)
+
+    if group_changes != %{} do
+      {:ok, _} = SignsUi.Config.State.update_sign_groups(state.config_state_server, group_changes)
     end
+
+    sign_changes =
+      Enum.filter(config_state.signs, fn
+        {_id, %{config: %{alert_id: alert_id}}} -> alert_id in changed_alert_ids
+        _ -> false
+      end)
+      |> Map.new(fn {id, sign} -> {id, %{sign | config: %{mode: :auto}}} end)
+
+    if sign_changes != %{} do
+      {:ok, _} = SignsUi.Config.State.update_sign_configs(state.config_state_server, sign_changes)
+    end
+
+    :ok
   end
 
   @spec route_type_or_service_effect_same?(Alert.multi_route(), Alert.multi_route()) :: boolean()

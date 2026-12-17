@@ -1,6 +1,6 @@
 defmodule SignsUi.Alerts.StateTest do
   alias SignsUi.Alerts.Display
-  use ExUnit.Case, async: true
+  use ExUnit.Case
   use SignsUiWeb.ChannelCase
 
   @initial_state %{
@@ -50,30 +50,51 @@ defmodule SignsUi.Alerts.StateTest do
       }
     }
 
+    {:ok, pid} = start_supervised({SignsUi.Config.State, name: :alert_state_test})
+
+    SignsUi.Config.State.update_sign_configs(pid, %{
+      "sign_a" => %SignsUi.Config.Sign{
+        id: "sign_a",
+        config: %{mode: :off, alert_id: "201803", expires: nil}
+      },
+      "sign_b" => %SignsUi.Config.Sign{
+        id: "sign_b",
+        config: %{mode: :static_text, alert_id: nil, expires: nil}
+      }
+    })
+
+    SignsUi.Config.State.update_sign_groups(pid, %{
+      "1111" => %SignsUi.Config.SignGroup{
+        alert_id: "201803",
+        route_id: "Red",
+        sign_ids: ["sign_b"]
+      }
+    })
+
     %{
       initial_blue_alert: initial_blue_alert,
       initial_green_alert: initial_green_alert,
-      table: table
+      state: %{table: table, last_modified: nil, config_state_server: pid}
     }
   end
 
   describe "active_alert_ids/0" do
-    test "returns correct values", %{table: table} do
-      assert SignsUi.Alerts.State.active_alert_ids(table) ==
+    test "returns correct values", %{state: state} do
+      assert SignsUi.Alerts.State.active_alert_ids(state.table) ==
                MapSet.new(["201759", "201803"])
     end
   end
 
   describe ":update" do
-    test "does not update alerts state on empty response", %{table: table} do
+    test "does not update alerts state on empty response", %{state: state} do
       {:noreply, _} =
-        SignsUi.Alerts.State.handle_info(:update, %{table: table, last_modified: nil})
+        SignsUi.Alerts.State.handle_info(:update, state)
 
-      assert SignsUi.Alerts.State.active_alert_ids(table) ==
+      assert SignsUi.Alerts.State.active_alert_ids(state.table) ==
                MapSet.new(["201759", "201803"])
     end
 
-    test "updates alerts state when something is returned", %{table: table} do
+    test "updates alerts state when something is returned", %{state: state} do
       SignsUi.V3ApiStub.will_return([
         %{
           "id" => "123456",
@@ -89,8 +110,7 @@ defmodule SignsUi.Alerts.StateTest do
 
       @endpoint.subscribe("alerts:all")
 
-      {:noreply, _} =
-        SignsUi.Alerts.State.handle_info(:update, %{table: table, last_modified: nil})
+      {:noreply, _} = SignsUi.Alerts.State.handle_info(:update, state)
 
       expected =
         %{
@@ -106,42 +126,24 @@ defmodule SignsUi.Alerts.StateTest do
       assert_broadcast "new_alert_state", ^expected, 500
     end
 
-    test "does not filter alerts from state when they do not change", %{
+    test "does not expire signs when alerts do not change", %{
       initial_blue_alert: initial_blue_alert,
       initial_green_alert: initial_green_alert,
-      table: table
+      state: state
     } do
       SignsUi.V3ApiStub.will_return([initial_blue_alert, initial_green_alert])
 
-      @endpoint.subscribe("alerts:all")
+      @endpoint.subscribe("signs:all")
 
-      {:noreply, _} =
-        SignsUi.Alerts.State.handle_info(:update, %{table: table, last_modified: nil})
+      {:noreply, _} = SignsUi.Alerts.State.handle_info(:update, state)
 
-      expected =
-        %{
-          "201759" => %{
-            id: "201759",
-            affected_routes: MapSet.new(["Green-E"]),
-            created_at: ~U[2025-02-27 20:27:22Z],
-            service_effect: "Green Line E branch shuttle"
-          },
-          "201803" => %{
-            id: "201803",
-            affected_routes: MapSet.new(["Blue"]),
-            created_at: ~U[2025-03-05 20:19:22Z],
-            service_effect: "Single tracking on Blue Line"
-          }
-        }
-        |> Display.format_state()
-
-      assert_broadcast "new_alert_state", ^expected, 500
+      refute_broadcast "new_sign_configs_state", _
     end
 
-    test "removes alerts from state when route type changes", %{
+    test "expires signs when route type changes", %{
       initial_blue_alert: initial_blue_alert,
       initial_green_alert: initial_green_alert,
-      table: table
+      state: state
     } do
       SignsUi.V3ApiStub.will_return([
         initial_green_alert,
@@ -150,29 +152,18 @@ defmodule SignsUi.Alerts.StateTest do
         end)
       ])
 
-      @endpoint.subscribe("alerts:all")
+      @endpoint.subscribe("signs:all")
 
-      {:noreply, _} =
-        SignsUi.Alerts.State.handle_info(:update, %{table: table, last_modified: nil})
+      {:noreply, _} = SignsUi.Alerts.State.handle_info(:update, state)
 
-      expected =
-        %{
-          "201759" => %{
-            id: "201759",
-            affected_routes: MapSet.new(["Green-E"]),
-            created_at: ~U[2025-02-27 20:27:22Z],
-            service_effect: "Green Line E branch shuttle"
-          }
-        }
-        |> Display.format_state()
-
-      assert_broadcast "new_alert_state", ^expected, 500
+      assert_broadcast "new_sign_configs_state", %{"sign_a" => %{mode: :auto}}
+      assert_broadcast "new_sign_configs_state", %{"sign_b" => %{mode: :auto}}
     end
 
-    test "removes alerts from state when service effect changes", %{
+    test "expires signs when service effect changes", %{
       initial_blue_alert: initial_blue_alert,
       initial_green_alert: initial_green_alert,
-      table: table
+      state: state
     } do
       SignsUi.V3ApiStub.will_return([
         initial_green_alert,
@@ -181,23 +172,12 @@ defmodule SignsUi.Alerts.StateTest do
         end)
       ])
 
-      @endpoint.subscribe("alerts:all")
+      @endpoint.subscribe("signs:all")
 
-      {:noreply, _} =
-        SignsUi.Alerts.State.handle_info(:update, %{table: table, last_modified: nil})
+      {:noreply, _} = SignsUi.Alerts.State.handle_info(:update, state)
 
-      expected =
-        %{
-          "201759" => %{
-            id: "201759",
-            affected_routes: MapSet.new(["Green-E"]),
-            created_at: ~U[2025-02-27 20:27:22Z],
-            service_effect: "Green Line E branch shuttle"
-          }
-        }
-        |> Display.format_state()
-
-      assert_broadcast "new_alert_state", ^expected, 500
+      assert_broadcast "new_sign_configs_state", %{"sign_a" => %{mode: :auto}}
+      assert_broadcast "new_sign_configs_state", %{"sign_b" => %{mode: :auto}}
     end
   end
 end
